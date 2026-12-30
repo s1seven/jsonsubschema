@@ -5,7 +5,7 @@ Tests of remembering results during a call.
 import threading
 import unittest
 
-from jsonsubschema import isSubschema, meetSchemas
+from jsonsubschema import isSubschema, joinSchemas, meetSchemas
 from jsonsubschema._checkers import JSONTypeInteger, JSONTypeNumber
 from jsonsubschema._memo import with_memo
 
@@ -66,3 +66,12 @@ class TestMemo(unittest.TestCase):
         self.assertTrue(isSubschema(s, {"type": "object", "properties": {
             "rows": {"type": "array"}}}))
         self.assertFalse(isSubschema(s, {"properties": {"rows": {"maxItems": 9}}}))
+
+    def test_parts_of_results_are_independent(self):
+        string = {"type": "string"}
+        s = {"type": "object", "properties": {"a": string, "b": string}}
+        for ret in (meetSchemas(s, {"type": "object", "required": ["a"]}),
+                    next(i for i in joinSchemas(s, {"type": "null"})["anyOf"]
+                         if "properties" in i)):
+            ret["properties"]["a"]["maxLength"] = 3
+            self.assertNotIn("maxLength", ret["properties"]["b"])

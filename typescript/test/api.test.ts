@@ -51,6 +51,7 @@ test('names of builtin properties', () => {
 });
 
 test('drafts', () => {
+  assert.ok(isSubschema({ $schema: 'http://json-schema.org/draft-05/schema#', type: 'integer' }, { type: 'number' }));
   assert.throws(() => isSubschema({ $schema: 'https://json-schema.org/draft/2020-12/schema' }, {}), UnsupportedDraftError);
   assert.throws(() => isSubschema({ type: 'text' }, {}), InvalidSchemaError);
   assert.throws(() => isSubschema({ $schema: DRAFT_4, exclusiveMinimum: 1 }, {}), InvalidSchemaError);
@@ -102,6 +103,29 @@ test('references', () => {
     assert.throws(() => isSubschema({}, schema), UnsupportedRecursiveRefError);
     assert.throws(() => explainSubschema({}, schema), UnsupportedRecursiveRefError);
   }
+});
+
+test('identifiers in data are ignored, and ambiguous ones are rejected', () => {
+  const uri = 'https://example.com/a';
+  const lhs = (properties: object): object => ({
+    $schema: DRAFT_7, type: 'object', definitions: { a: { $id: uri, type: 'string' } },
+    properties: { role: { $ref: uri }, ...properties },
+  });
+  const rhs = { type: 'object', properties: { role: { enum: ['user'] } } };
+  const decoy = { $id: uri, enum: ['user'] };
+  // The property has the name of a keyword.
+  assert.ok(!isSubschema(lhs({ properties: { enum: [decoy] } }), rhs));
+  assert.equal(explainSubschema(lhs({ properties: { enum: [decoy] } }), rhs).length, 1);
+  assert.throws(() => isSubschema(lhs({ other: decoy }), rhs), UnsupportedReferenceError);
+});
+
+test('many patterns', () => {
+  const object = (patternProperties: object, more = {}): object => ({ type: 'object', patternProperties, ...more });
+  const properties = Object.fromEntries([...Array(4200).keys()].map((i) => [`p${i}`, { pattern: `^x${i}$` }]));
+  const number = { type: 'number', minimum: 5 };
+  assert.ok(!isSubschema(object({ '^a': number }, { additionalProperties: false }), {
+    allOf: [object({ '^a': { type: 'integer' } }), { anyOf: [{}, { properties }] }, object({ '^a': number })],
+  }));
 });
 
 test('contains', () => {
@@ -192,6 +216,23 @@ test('reasons', () => {
   const unsupported = { not: { type: 'object', additionalProperties: { type: 'string' }, properties: { a: {} } } };
   assert.equal(explainSubschema({}, { ...unsupported, type: 'string' })[0].rule, 'type');
   assert.throws(() => explainSubschema({}, unsupported), UnsupportedError);
+});
+
+test('reasons only name what is wrong', () => {
+  const check = (lhs: object, rhs: object, ...expected: [string, string][]): void => assert.deepEqual(
+    explainSubschema(lhs, rhs).map(({ field, basePath }) => [field, basePath]), expected);
+  // An unknown keyword
+  check({ type: 'integer' }, { type: 'string', constructor: 1, toString: 2 }, ['', '/type']);
+  check({ type: 'number', minimum: 3 }, { $schema: DRAFT_2019, minimum: 0, exclusiveMinimum: 5 }, ['', '/exclusiveMinimum']);
+  check({ type: 'number', minimum: 5 }, { minimum: 5, exclusiveMinimum: true }, ['', '/minimum']);
+  const closed = (properties: object, more = {}): object => (
+    { type: 'object', properties, additionalProperties: false, ...more });
+  const [string, integer] = [{ type: 'string' }, { type: 'integer' }];
+  const lhs = closed({ b: string }, { patternProperties: { '^a$': string } });
+  check(lhs, closed({ a: integer, b: {} }), ['/a', '/properties/a/type']);
+  check(lhs, closed({ a: integer, b: integer }), ['/a', '/properties/a/type'], ['/b', '/properties/b/type']);
+  check({ type: ['object', 'string'] },
+    { $schema: DRAFT_2019, dependentSchemas: { a: { type: 'object', required: ['b'] } } }, ['/b', '/dependentSchemas/a/required']);
 });
 
 test('command line', () => {

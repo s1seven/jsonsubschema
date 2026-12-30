@@ -8,7 +8,6 @@ relies on the actual subtype check.
 '''
 
 import json
-import re
 from urllib.parse import unquote
 
 import jsonref
@@ -19,7 +18,7 @@ from jsonsubschema._checkers import (
     JSONanyOfFactory, JSONbot, JSONTypeArray, JSONTypeObject, JSONTypeString,
     alternatives_of, get_default_types_except, is_bot, is_top, subtract)
 from jsonsubschema._dialects import DRAFT_2019, TARGET, get_siblings, load
-from jsonsubschema._regex import literals
+from jsonsubschema._regex import literals, search
 from jsonsubschema.exceptions import _UnsupportedCase
 
 _LOWER = ("minimum", "exclusiveMinimum")
@@ -49,8 +48,21 @@ def _join(pointer, *keys):
 
 
 def _show(value):
-    text = json.dumps(value, ensure_ascii=False)
+    # References are replaced by objects that json does not know.
+    text = json.dumps(
+        value, ensure_ascii=False, default=lambda i: i.__reference__)
     return text if len(text) <= 200 else text[:197] + "..."
+
+
+def _is_equal(a, b):
+    ''' Whether two JSON values are equal. Unlike for Python, 1 is not true. '''
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(_is_equal, a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_is_equal(a[k], b[k]) for k in a)
+    return a == b
 
 
 class _Location:
@@ -170,6 +182,24 @@ class Explainer:
             self.unsupported = e
             return None
 
+    def is_keyword_satisfied(self, lhs, node, keyword):
+        ''' Likewise for a single keyword of a schema. '''
+        key = id(node), keyword
+        if keyword in _UNEVALUATED:
+            return not self.rewriter.supports(DRAFT_2019) \
+                or self.is_satisfied(lhs, node, key, keyword)
+        group = {k: node[k] for k in _GROUPS.get(keyword, (keyword,))
+                 if k in node}
+        if keyword == "additionalProperties":
+            # Only the names matter here, not the values.
+            for k in ("properties", "patternProperties"):
+                group[k] = dict.fromkeys(group.get(k, {}), {})
+        for k in ("exclusiveMinimum", "exclusiveMaximum"):
+            # Only in Draft 4, it is a flag that changes the other limit.
+            if k != keyword and not isinstance(group.get(k, True), bool):
+                del group[k]
+        return self.is_satisfied(lhs, group, key)
+
     def compare(self, lhs, location, schema, pointer, field):
         if is_bot(lhs) or self.is_satisfied(lhs, schema, id(schema)):
             return []
@@ -181,19 +211,7 @@ class Explainer:
                 if keyword in _IGNORED or keyword == "allOf" \
                         or _DEPENDENT.get(keyword) in node:
                     continue
-                group = {k: node[k] for k in _GROUPS.get(keyword, (keyword,))
-                         if k in node}
-                if keyword == "additionalProperties":
-                    # Only the names matter here, not the values.
-                    for k in ("properties", "patternProperties"):
-                        group[k] = dict.fromkeys(group.get(k, {}), {})
-                is_unevaluated = keyword in _UNEVALUATED
-                if is_unevaluated and not self.rewriter.supports(DRAFT_2019):
-                    continue
-                if self.is_satisfied(
-                        lhs, node if is_unevaluated else group,
-                        (id(node), keyword),
-                        keyword if is_unevaluated else None) is not False:
+                if self.is_keyword_satisfied(lhs, node, keyword) is not False:
                     continue
                 context = _Context(self, lhs, location, node, node_pointer,
                                    field, keyword)
@@ -265,7 +283,7 @@ class _Context:
             if found:
                 actual = found[2] if found[1] == "enum" else [found[2]]
                 wrong = [i for i in actual if not any(
-                    json.dumps(i) == json.dumps(j) for j in allowed)]
+                    _is_equal(i, j) for j in allowed)]
                 if wrong:
                     return f"Not allowed: {', '.join(map(_show, wrong))}. " \
                            f"Allowed: {', '.join(map(_show, allowed))}."
@@ -279,7 +297,7 @@ class _Context:
             return f"The type must be {types}, but other types are allowed."
         if rule == "not" and value in ({}, True):
             return "No value is allowed here."
-        if found and found[2] == value:
+        if found and _is_equal(found[2], value):
             return f"{rule} {_show(value)} is not guaranteed in all cases."
         if found:
             return f"{rule} must be at least as strict as {_show(value)}, " \
@@ -317,16 +335,20 @@ class _Context:
     def explain_properties(self):
         ret, unrestricted = [], []
         mentioned = self.known_names()
+        # If this is about closing the object, it is reported there.
+        is_open = self.node.get("additionalProperties") is False \
+            and self.explainer.is_keyword_satisfied(
+                self.lhs, self.node, "additionalProperties") is False
         for name, schema in self.value.items():
             if self.explainer.is_satisfied(
                     self.lhs, {"properties": {name: schema}}) is not False:
                 continue
-            if name in mentioned:
+            if name in mentioned or not is_open and \
+                    self.node.get("additionalProperties") is False:
                 ret += self.compare_property(name, schema, name)
             else:
                 unrestricted.append(name)
-        # If this is about closing the object, it is reported there.
-        if unrestricted and self.node.get("additionalProperties") is not False:
+        if unrestricted and not is_open:
             ret.append(self.reason(
                 "These fields have to be restricted or forbidden: "
                 f"{', '.join(map(_show, unrestricted))}."))
@@ -361,7 +383,7 @@ class _Context:
         patterns = self.node.get("patternProperties", {})
         names = [(name, self.value, ()) for name in self.known_names()
                  if name not in properties
-                 and not any(re.search(i, name) for i in patterns)]
+                 and not any(search(i, name) for i in patterns)]
         group = {"properties": dict.fromkeys(properties, {}),
                  "patternProperties": dict.fromkeys(patterns, {}),
                  "additionalProperties": self.value}
@@ -379,7 +401,7 @@ class _Context:
         # If only some of the cases evaluate a field, we cannot tell more.
         names = [] if None in evaluated else [
             (name, self.value, ()) for name in self.known_names()
-            if not any(name in i or any(re.search(k, name) for k in j)
+            if not any(name in i or any(search(k, name) for k in j)
                        for i, j in evaluated)]
         return self.explain_other_properties(
             names, self.node, self.describe_others("fields"), self.rule)
@@ -402,7 +424,7 @@ class _Context:
         ret = []
         for pattern, schema in self.value.items():
             names = [(name, schema, (pattern,)) for name in self.known_names()
-                     if re.search(pattern, name)]
+                     if search(pattern, name)]
             ret += self.explain_other_properties(
                 names, {"patternProperties": {pattern: schema}},
                 "Fields whose names match these patterns have to be "
@@ -412,7 +434,8 @@ class _Context:
     def explain_dependentRequired(self):
         ret = []
         for name, dependency in self.value.items():
-            lhs = self.lhs.meet(self.explainer.prepare({"required": [name]}))
+            lhs = self.lhs.meet(self.explainer.prepare(
+                {"type": "object", "required": [name]}))
             if isinstance(dependency, list):
                 dependency = {"required": dependency}
                 for i in dependency["required"]:

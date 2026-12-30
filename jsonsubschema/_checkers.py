@@ -518,7 +518,8 @@ class JSONTypeString(JSONschema):
                 continue
             uncovered = regex.to_automaton(self.pattern)
             for i in active:
-                uncovered = uncovered.difference(regex.to_automaton(i.pattern))
+                uncovered = regex.difference(
+                    uncovered, regex.to_automaton(i.pattern))
             if regex.accepts_length(
                     uncovered, start, None if end == I.inf else end):
                 return False
@@ -1186,8 +1187,8 @@ class JSONTypeObject(JSONschema):
                     if not keys1 and not keys2:
                         continue
                     for k in filter(keys.accepts, properties):
-                        keys = keys.difference(
-                            regex.to_automaton(regex.literal(k)))
+                        keys = regex.difference(
+                            keys, regex.to_automaton(regex.literal(k)))
                     if keys.empty():
                         continue
                     pattern = regex.to_json_pattern(regex.from_automaton(keys))
@@ -1344,10 +1345,11 @@ def _partition_keys(s1, s2, include_forbidden=True):
         is_forbidden = any(is_bot(s1.patternProperties[i][1]) for i in new1)
         refined = []
         for keys, keys1, keys2 in parts:
-            without = keys.difference(automaton)
+            without = regex.difference(keys, automaton)
             if not without.empty():
                 refined.append((without, keys1, keys2))
-            matching = None if is_forbidden else keys & automaton
+            matching = None if is_forbidden \
+                else regex.intersect(keys, automaton)
             if matching is not None and not matching.empty():
                 refined.append((matching, (*keys1, *new1), (*keys2, *new2)))
         parts = refined

@@ -112,6 +112,9 @@ Without `$schema`, they have to be valid Draft 4 schemas, but newer keywords are
   `UnsupportedKeyword`, as ignoring them would lead to wrong results. So do unevaluated properties or items if there are
   too many combinations of subschemas that may evaluate them.
 * Recursive references, and some negated schemas, are not supported either. They raise exceptions, too.
+* References to other documents are loaded from wherever they point to, including the network and local files. So do not
+  check schemas from untrusted sources without validating their references first. The implementations in TypeScript and
+  Java never load anything.
 
 [conformance](conformance/README.md) contains schemas with their expected results.
 

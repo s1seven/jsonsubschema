@@ -35,17 +35,19 @@ export interface Reason {
 const LOWER = ['minimum', 'exclusiveMinimum'];
 const UPPER = ['maximum', 'exclusiveMaximum'];
 /** Keywords that only have a meaning together with others. */
-const GROUPS: Record<string, string[]> = {
-  minimum: LOWER,
-  maximum: UPPER,
-  items: ['items', 'additionalItems'],
-  additionalProperties: ['properties', 'patternProperties', 'additionalProperties'],
-  if: ['if', 'then', 'else'],
-  contains: ['contains', 'minContains', 'maxContains'],
-};
-const DEPENDENT: Record<string, string> = {
-  additionalItems: 'items', then: 'if', else: 'if', minContains: 'contains', maxContains: 'contains',
-};
+const GROUPS = new Map([
+  ['minimum', LOWER],
+  ['maximum', UPPER],
+  ['items', ['items', 'additionalItems']],
+  ['additionalProperties', ['properties', 'patternProperties', 'additionalProperties']],
+  ['if', ['if', 'then', 'else']],
+  ['contains', ['contains', 'minContains', 'maxContains']],
+]);
+const DEPENDENT = new Map([
+  ['additionalItems', 'items'], ['then', 'if'], ['else', 'if'], ['minContains', 'contains'], ['maxContains', 'contains'],
+]);
+/** Only in Draft 4, these are flags that change the other limit. */
+const EXCLUSIVE = ['exclusiveMinimum', 'exclusiveMaximum'];
 /** What the schema false is equivalent to. It has no keyword to refer to. */
 const FALSE: Keywords = { not: {} };
 const IGNORED = new Set([
@@ -228,25 +230,30 @@ export class Explainer {
     });
   }
 
+  /** Likewise for a single keyword of a node. */
+  isKeywordSatisfied(lhs: Schema, node: Node, keyword: string): boolean | null {
+    if (isUnevaluated(keyword)) {
+      return !this.rhs.document.supports(DRAFT_2019) || this.isUnevaluatedSatisfied(lhs, node, keyword);
+    }
+    const group = Object.fromEntries((GROUPS.get(keyword) ?? [keyword])
+      .filter((i) => has(node.schema, i)
+        && (i === keyword || !EXCLUSIVE.includes(i) || typeof node.schema[i] === 'boolean'))
+      .map((i) => [i, node.schema[i]]));
+    if (keyword === 'additionalProperties') {
+      // Only the names matter here, not the values.
+      for (const i of ['properties', 'patternProperties']) group[i] = withoutValues(group[i]);
+    }
+    return this.isGroupSatisfied(lhs, node, keyword, group);
+  }
+
   compare(lhs: Schema, location: Location, located: Located, field: string): Reason[] {
     if (lhs.isBot || this.isSatisfied(lhs, located.schema, located.base)) return [];
     const reasons: Reason[] = [];
     for (const node of conjuncts(this.rhs.document, located)) {
       for (const keyword of Object.keys(node.schema)) {
-        if (IGNORED.has(keyword) || has(node.schema, DEPENDENT[keyword])) continue;
-        if (isUnevaluated(keyword)) {
-          if (this.rhs.document.supports(DRAFT_2019) && this.isUnevaluatedSatisfied(lhs, node, keyword) === false) {
-            reasons.push(...new Context(this, lhs, location, node, field, keyword).explain());
-          }
-          continue;
-        }
-        const group = Object.fromEntries((GROUPS[keyword] ?? [keyword])
-          .filter((i) => has(node.schema, i)).map((i) => [i, node.schema[i]]));
-        if (keyword === 'additionalProperties') {
-          // Only the names matter here, not the values.
-          for (const i of ['properties', 'patternProperties']) group[i] = withoutValues(group[i]);
-        }
-        if (this.isGroupSatisfied(lhs, node, keyword, group) === false) {
+        const main = DEPENDENT.get(keyword);
+        if (IGNORED.has(keyword) || (main && has(node.schema, main))) continue;
+        if (this.isKeywordSatisfied(lhs, node, keyword) === false) {
           reasons.push(...new Context(this, lhs, location, node, field, keyword).explain());
         }
       }
@@ -399,13 +406,16 @@ class Context {
     const reasons: Reason[] = [];
     const unrestricted: string[] = [];
     const mentioned = new Set(this.knownNames);
+    const isClosed = this.node.schema.additionalProperties === false;
+    // If this is about closing the object, it is reported there.
+    const isOpen = isClosed
+      && this.explainer.isKeywordSatisfied(this.lhs, this.node, 'additionalProperties') === false;
     for (const [name, schema] of entries(this.value)) {
       if (!this.isUnsatisfied({ properties: { [name]: schema } })) continue;
-      if (mentioned.has(name)) reasons.push(...this.compareProperty(name, name));
+      if (mentioned.has(name) || (isClosed && !isOpen)) reasons.push(...this.compareProperty(name, name));
       else unrestricted.push(name);
     }
-    // If this is about closing the object, it is reported there.
-    if (unrestricted.length && this.node.schema.additionalProperties !== false) {
+    if (unrestricted.length && !isOpen) {
       reasons.push(this.reason(`These fields have to be restricted or forbidden: ${showAll(unrestricted)}.`));
     } else if (unrestricted.length && !reasons.length) {
       return new Context(
@@ -470,7 +480,8 @@ class Context {
 
   private explainDependencies(): Reason[] {
     return entries(this.value).flatMap(([name, dependency]) => {
-      const lhs = this.lhs.meet(this.explainer.prepare({ schema: { required: [name] }, base: this.node.base }));
+      const lhs = this.lhs.meet(this.explainer.prepare(
+        { schema: { type: 'object', required: [name] }, base: this.node.base }));
       if (!Array.isArray(dependency)) {
         return this.explainer.compare(
           lhs, this.location, this.explainer.child(this.node, this.rule, name), this.field);

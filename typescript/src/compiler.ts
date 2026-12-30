@@ -269,7 +269,7 @@ export class Compiler {
   /** The values of enum and const that comply with the given schema. */
   private compileValues(schema: Keywords, rest: Schema): Schema {
     let values: unknown[];
-    if (schema.const !== undefined) {
+    if (schema.const !== undefined && this.document.supports(DRAFT_6)) {
       values = [schema.const];
       if (schema.enum) values = values.filter((i) => (schema.enum as unknown[]).some((j) => isEqual(i, j)));
     } else if (schema.enum) {

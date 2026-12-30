@@ -36,7 +36,10 @@ export function withMemo<T>(operation: () => T): T {
     return operation();
   } finally {
     depth--;
-    if (depth === 0) interned = new Map();
+    if (depth === 0) {
+      interned = new Map();
+      Pattern.forget();
+    }
   }
 }
 

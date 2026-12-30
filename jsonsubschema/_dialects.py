@@ -27,6 +27,7 @@ _VALIDATORS = {
 
 # The drafts that introduced the keywords which we take over as they are.
 _INTRODUCED = {
+    "const": DRAFT_6,
     "contains": DRAFT_6,
     "propertyNames": DRAFT_6,
     "minContains": DRAFT_2019,
@@ -112,7 +113,7 @@ def load(schema):
         which apply. '''
 
     draft = get_declared_draft(schema)
-    if draft is not None and draft > DRAFT_2019:
+    if draft is not None and draft > DRAFT_4 + 1 and draft not in _VALIDATORS:
         raise UnsupportedDraft(schema["$schema"])
     _VALIDATORS.get(draft, config.VALIDATOR).check_schema(schema)
     schema = localize_references(schema, draft)

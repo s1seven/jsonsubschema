@@ -9,7 +9,7 @@ from jsonsubschema._canonicalization import (
 )
 from jsonsubschema._dialects import to_draft4
 from jsonsubschema._explain import Explainer
-from jsonsubschema._memo import with_memo
+from jsonsubschema._memo import unshared, with_memo
 from jsonsubschema.exceptions import UnsupportedRecursiveRef
 
 
@@ -43,14 +43,14 @@ def isSubschema(s1, s2):
 def meet(s1, s2):
     ''' Entry point for schema meet operation. '''
     s1, s2 = prepare_operands(s1, s2)
-    return s1.meet(s2)
+    return unshared(s1.meet(s2))
 
 
 @with_memo
 def join(s1, s2):
     ''' Entry point for schema join operation. '''
     s1, s2 = prepare_operands(s1, s2)
-    return s1.join(s2)
+    return unshared(s1.join(s2))
 
 
 @with_memo
@@ -72,4 +72,8 @@ def explainSubschema(s1, s2):
         message: a description.
         causes: only for anyOf and oneOf, the reasons for the alternative with
             the fewest ones. '''
-    return Explainer(s1, s2, prepare_operand(s1, 'LHS')).explain()
+    lhs = prepare_operand(s1, 'LHS')
+    try:
+        return Explainer(s1, s2, lhs).explain()
+    except RecursionError:
+        raise UnsupportedRecursiveRef(s2, 'RHS') from None

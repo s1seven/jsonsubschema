@@ -12,7 +12,7 @@ mvn install
 
 ```xml
 <dependency>
-  <groupId>io.github.stiebitzhofer</groupId>
+  <groupId>com.s1seven</groupId>
   <artifactId>jsonsubschema</artifactId>
   <version>0.1.0</version>
 </dependency>
@@ -22,9 +22,9 @@ Schemas are Jackson's `JsonNode`:
 ```java
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.stiebitzhofer.jsonsubschema.JsonSubschema;
-import io.github.stiebitzhofer.jsonsubschema.Options;
-import io.github.stiebitzhofer.jsonsubschema.Reason;
+import com.s1seven.jsonsubschema.JsonSubschema;
+import com.s1seven.jsonsubschema.Options;
+import com.s1seven.jsonsubschema.Reason;
 
 ObjectMapper mapper = new ObjectMapper();
 JsonNode lhs = mapper.readTree("""
@@ -49,7 +49,7 @@ schemas.
 On the command line:
 ```bash
 mvn --quiet compile dependency:build-classpath -Dmdep.outputFile=target/classpath
-java -cp "target/classes:$(cat target/classpath)" io.github.stiebitzhofer.jsonsubschema.Main \
+java -cp "target/classes:$(cat target/classpath)" com.s1seven.jsonsubschema.Main \
   [--explain] [--ignore-format] lhs.json rhs.json
 ```
 

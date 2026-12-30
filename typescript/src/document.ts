@@ -35,7 +35,8 @@ const ROOT = 'https://root.invalid/';
 /** Their values are not schemas, so they do not contain references. */
 const NOT_SCHEMAS = new Set(['enum', 'const', 'default', 'examples']);
 /** Within these, all keys are names instead of keywords. */
-const HAS_NAMES = /\/(properties|patternProperties|definitions|\$defs|dependencies|dependentSchemas)$/;
+const HAVE_NAMES = new Set([
+  'properties', 'patternProperties', 'definitions', '$defs', 'dependencies', 'dependentSchemas']);
 
 /** Split a schema into a reference, if any, and the keywords next to it. */
 export function splitReference(schema: Keywords): { ref?: string; siblings: Keywords } {
@@ -87,16 +88,17 @@ function validate(schema: unknown, draft: number): void {
 export class SchemaDocument {
   readonly draft: number | null;
   readonly root: Located;
-  private readonly targets = new Map<string, Located>();
+  /** Null if a name is ambiguous. */
+  private readonly targets = new Map<string, Located | null>();
 
   constructor(schema: unknown) {
     this.draft = getDeclaredDraft(schema);
-    if (this.draft !== null && this.draft > DRAFT_2019) {
+    if (this.draft !== null && this.draft >= DRAFT_6 && ![DRAFT_6, DRAFT_7, DRAFT_2019].includes(this.draft)) {
       throw new UnsupportedDraftError((schema as Keywords).$schema as string);
     }
     // Without a declared draft, newer keywords are respected, but the schema
     // has to be valid for Draft 4. This is also the case for older drafts.
-    validate(schema, this.draft !== null && this.draft > DRAFT_4 ? this.draft : DRAFT_4);
+    validate(schema, this.draft !== null && this.draft >= DRAFT_6 ? this.draft : DRAFT_4);
     this.root = { schema, pointer: '', base: this.baseOf(schema, ROOT) };
     this.targets.set(ROOT, this.root);
     this.index(schema, '', ROOT);
@@ -134,21 +136,27 @@ export class SchemaDocument {
   }
 
   /** Find everything that references can refer to by a name. */
-  private index(schema: unknown, pointer: string, base: string): void {
+  private index(schema: unknown, pointer: string, base: string, hasNames = false): void {
     if (Array.isArray(schema)) {
       schema.forEach((i, index) => this.index(i, join(pointer, index), base));
+    } else if (isObject(schema) && hasNames) {
+      for (const [key, value] of Object.entries(schema)) this.index(value, join(pointer, key), base);
     } else if (isObject(schema)) {
       const id = this.idOf(schema);
       const own = this.baseOf(schema, base);
       const located = { schema, pointer, base: own };
-      if (own !== base) this.targets.set(own, located);
+      if (own !== base) this.addTarget(own, located);
       const names = [id?.startsWith('#') && id.length > 1 ? id.slice(1) : null,
         this.respectsSiblings && typeof schema.$anchor === 'string' ? schema.$anchor : null];
-      for (const name of names) if (name) this.targets.set(`${own}#${name}`, located);
+      for (const name of names) if (name) this.addTarget(`${own}#${name}`, located);
       for (const [key, value] of Object.entries(schema)) {
-        if (!NOT_SCHEMAS.has(key) || HAS_NAMES.test(pointer)) this.index(value, join(pointer, key), own);
+        if (!NOT_SCHEMAS.has(key)) this.index(value, join(pointer, key), own, HAVE_NAMES.has(key));
       }
     }
+  }
+
+  private addTarget(uri: string, located: Located): void {
+    this.targets.set(uri, this.targets.has(uri) ? null : located);
   }
 
   /** The target of a reference. Nothing is loaded from elsewhere. */

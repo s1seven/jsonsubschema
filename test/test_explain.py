@@ -5,7 +5,8 @@ Tests of the reasons why a schema is not a subschema.
 import unittest
 
 from jsonsubschema import explainSubschema
-from jsonsubschema.exceptions import UnsupportedKeyword
+from jsonsubschema.exceptions import (UnsupportedKeyword,
+                                      UnsupportedRecursiveRef)
 
 DRAFT_2019 = "https://json-schema.org/draft/2019-09/schema"
 
@@ -247,3 +248,64 @@ class TestExplain(unittest.TestCase):
         s = {"type": "string",
              "pattern": rf"^[a-z0-9.!#$%&'*+/=?^_`{{|}}~-]+@{label}(?:\.{label})*$"}
         self.check({"type": "string"}, s, ("", "", "/pattern", "pattern"))
+
+    def test_reference_in_message(self):
+        s = {"contains": {"$ref": "#/definitions/a"},
+             "definitions": {"a": {"type": "string"}}}
+        reasons = self.check({"type": "array"}, s,
+                             ("", "", "/contains", "contains"))
+        self.assertIn('{"$ref": "#/definitions/a"}', reasons[0]["message"])
+
+    def test_recursion(self):
+        s = {"properties": {"a": {"$ref": "#/definitions/n"}},
+             "definitions": {"n": {
+                 "properties": {"c": {"$ref": "#/definitions/n"}}}}}
+        for s1, s2 in (({"type": "object"}, s), (s, {"type": "object"})):
+            with self.assertRaises(UnsupportedRecursiveRef):
+                explainSubschema(s1, s2)
+
+    def test_named_group(self):
+        self.check(
+            {"type": "object", "properties": {"ca": {}},
+             "additionalProperties": False},
+            {"patternProperties": {"(?<y>a)": {"type": "string"}}},
+            ("/ca", "/properties/ca", "/patternProperties/(?<y>a)/type",
+             "type"))
+
+    def test_independent_limits(self):
+        s = {"$schema": DRAFT_2019, "minimum": 0, "exclusiveMinimum": 5,
+             "maximum": 9, "exclusiveMaximum": 20}
+        self.check({"type": "number", "minimum": 3, "maximum": 8}, s, (
+            "", "", "/exclusiveMinimum", "exclusiveMinimum"))
+        # In Draft 4, they belong together.
+        self.check({"type": "number", "minimum": 5},
+                   {"minimum": 5, "exclusiveMinimum": True},
+                   ("", "", "/minimum", "minimum"))
+
+    def test_pattern_and_closed_object(self):
+        def closed(**properties):
+            return {"type": "object", "additionalProperties": False,
+                    "properties": properties}
+        s1 = closed(b={"type": "string"})
+        s1["patternProperties"] = {"^a$": {"type": "string"}}
+        integer = {"type": "integer"}
+        self.check(s1, closed(a=integer, b={}),
+                   ("/a", "", "/properties/a/type", "type"))
+        self.check(s1, closed(a=integer, b=integer),
+                   ("/a", "", "/properties/a/type", "type"),
+                   ("/b", "/properties/b", "/properties/b/type", "type"))
+
+    def test_dependent_schema_and_other_types(self):
+        self.check(
+            {"type": ["object", "string"]},
+            {"$schema": DRAFT_2019, "dependentSchemas": {
+                "a": {"type": "object", "required": ["b"]}}},
+            ("/b", "", "/dependentSchemas/a/required", "required"))
+
+    def test_equal_values(self):
+        for allowed, message in (
+                ([{"b": 2, "a": 1}, 1.0], "Not allowed: 7, true."),
+                ([{"a": 1}], 'Not allowed: {"a": 1, "b": 2}, 1, 7, true.')):
+            reasons = explainSubschema(
+                {"enum": [{"a": 1, "b": 2}, 1, 7, True]}, {"enum": allowed})
+            self.assertTrue(reasons[0]["message"].startswith(message))

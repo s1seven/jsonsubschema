@@ -76,3 +76,10 @@ test('unsupported patterns', () => {
   assert.ok(Pattern.from('^(?=a)').matches('ab'));
   assert.throws(() => Pattern.from('^(a{1,1000}){1,1000}$').automaton, UnsupportedRegexError);
 });
+
+test('long quantifiers', () => {
+  const zeros = '0'.repeat(200);
+  assert.equal(Pattern.from(`^a{${zeros}5}$`).automaton.key, Pattern.from('^a{5}$').automaton.key);
+  assert.equal(Pattern.from(`^a{${zeros}1,${zeros}2}?$`).automaton.key, Pattern.from('^aa?$').automaton.key);
+  assert.equal(Pattern.from(`^(?<${'n'.repeat(200)}>a)$`).automaton.key, Pattern.from('^a$').automaton.key);
+});

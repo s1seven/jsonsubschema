@@ -42,16 +42,13 @@ type Item = Atom | { kind: 'start' } | { kind: 'end' };
 
 /** Splits a pattern into alternatives, i.e., lists of items. */
 class Reader {
-  private readonly chars: string[];
   private position = 0;
 
-  constructor(private readonly pattern: string) {
-    this.chars = [...pattern];
-  }
+  constructor(private readonly pattern: string) {}
 
   read(): Item[][] {
     const result = this.alternatives();
-    if (this.position < this.chars.length) throw this.unsupported();
+    if (this.position < this.pattern.length) throw this.unsupported();
     return result;
   }
 
@@ -60,19 +57,23 @@ class Reader {
   }
 
   private peek(offset = 0): string | undefined {
-    return this.chars[this.position + offset];
+    return this.pattern[this.position + offset];
   }
 
   private take(): string {
-    const char = this.chars[this.position++];
-    if (char === undefined) throw this.unsupported();
+    const code = this.pattern.codePointAt(this.position);
+    if (code === undefined) throw this.unsupported();
+    const char = String.fromCodePoint(code);
+    this.position += char.length;
     return char;
   }
 
-  /** Skip what matches at the current position, if anything. */
+  /** Skip what matches at the current position, if anything. The regex has to
+   *  be sticky. */
   private match(regex: RegExp): RegExpExecArray | null {
-    const match = regex.exec(this.chars.slice(this.position, this.position + 100).join(''));
-    if (match) this.position += [...match[0]].length;
+    regex.lastIndex = this.position;
+    const match = regex.exec(this.pattern);
+    if (match) this.position = regex.lastIndex;
     return match;
   }
 
@@ -95,7 +96,7 @@ class Reader {
     if (char === '$') return { kind: 'end' };
     if (char === '(') {
       // Neither lookaround nor flags
-      if (this.peek() === '?' && !this.match(/^\?(?::|P?<\w+>)/)) throw this.unsupported();
+      if (this.peek() === '?' && !this.match(/\?(?::|P?<\w+>)/y)) throw this.unsupported();
       const alternatives = this.alternatives();
       if (this.take() !== ')') throw this.unsupported();
       return { kind: 'group', alternatives, quantifier: this.quantifier() };
@@ -110,15 +111,15 @@ class Reader {
   }
 
   private quantifier(): Quantifier | null {
-    const match = this.match(/^(?:[*+?]|\{(\d+)(,?)(\d*)\})/);
+    const match = this.match(/(?:[*+?]|\{(\d+)(,?)(\d*)\})/y);
     if (!match) return null;
-    this.match(/^\?/); // Laziness does not affect what is matched
+    this.match(/\?/y); // Laziness does not affect what is matched
     if (match[0] === '*') return { min: 0, max: Infinity };
     if (match[0] === '+') return { min: 1, max: Infinity };
     if (match[0] === '?') return { min: 0, max: 1 };
     const min = Number(match[1]);
     const max = match[3] ? Number(match[3]) : match[2] ? Infinity : min;
-    if (min > max || this.match(/^(?:[*+?]|\{\d+(?:,\d*)?\})/)) throw this.unsupported();
+    if (min > max || this.match(/(?:[*+?]|\{\d+(?:,\d*)?\})/y)) throw this.unsupported();
     return { min, max };
   }
 
@@ -126,11 +127,11 @@ class Reader {
     const char = this.take();
     if (Object.hasOwn(ESCAPES, char)) return ESCAPES[char];
     if (char === 'x' || char === 'u') {
-      const digits = this.match(char === 'x' ? /^[0-9a-fA-F]{2}/ : /^[0-9a-fA-F]{4}/);
+      const digits = this.match(char === 'x' ? /[0-9a-fA-F]{2}/y : /[0-9a-fA-F]{4}/y);
       if (!digits) throw this.unsupported();
       let code = parseInt(digits[0], 16);
       if (code >= 0xd800 && code < 0xdc00) {
-        const low = this.match(/^\\u([dD][c-fC-F][0-9a-fA-F]{2})/);
+        const low = this.match(/\\u([dD][c-fC-F][0-9a-fA-F]{2})/y);
         if (low) code = 0x10000 + ((code - 0xd800) << 10) + (parseInt(low[1], 16) - 0xdc00);
       }
       return [[code, code]];
@@ -264,7 +265,10 @@ function hasAnchor(alternatives: Item[][]): boolean {
     || (i.kind === 'group' && hasAnchor(i.alternatives))));
 }
 
-/** A set of strings. Equal ones are usually the same object. */
+/** Remembering more patterns than that is limited to a single call. */
+const MAX_KNOWN = 4096;
+
+/** A set of strings. During a call, equal ones are the same object. */
 export class Pattern {
   private static readonly known = new Map<string, Pattern>();
   private built?: Automaton;
@@ -283,11 +287,15 @@ export class Pattern {
   private static intern(key: string, create: () => Pattern): Pattern {
     let pattern = Pattern.known.get(key);
     if (!pattern) {
-      // Forgetting them all is fine, as this only saves time.
-      if (Pattern.known.size >= 4096) Pattern.known.clear();
       Pattern.known.set(key, pattern = create());
     }
     return pattern;
+  }
+
+  /** Avoid that they use more and more memory. This must not happen during a
+   *  call, since maps of patterns rely on their identity. */
+  static forget(): void {
+    if (Pattern.known.size >= MAX_KNOWN) Pattern.known.clear();
   }
 
   static from(source: string): Pattern {

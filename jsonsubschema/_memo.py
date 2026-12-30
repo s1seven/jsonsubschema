@@ -3,9 +3,10 @@ Remembers results during a single call of the API.
 
 Combining schemas yields many equal parts. While a memo is active, equal schemas
 are represented by the same object, and operations on the same objects are only
-evaluated once. Nothing outlives the call, so callers may modify the results.
+evaluated once. Nothing outlives the call.
 '''
 
+import copy
 import functools
 import threading
 
@@ -66,6 +67,20 @@ def unique(cls, schema_class, create, args):
     if known is None:
         known = memo.objects[key] = (create(), kept)
     return known[0]
+
+
+def unshared(value):
+    ''' A copy of a schema in which equal parts are separate objects again, so
+        that callers may modify them. '''
+    if isinstance(value, dict):
+        # Keep the class.
+        ret = copy.copy(value)
+        for k, v in value.items():
+            ret[k] = unshared(v)
+        return ret
+    if isinstance(value, list):
+        return [unshared(i) for i in value]
+    return value
 
 
 def _get_key(value, schema_class, kept):

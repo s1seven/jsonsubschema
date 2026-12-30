@@ -16,7 +16,7 @@ authors = [
 requires-python = ">=3.8"
 dependencies = [
     "portion",
-    "greenery>=4.0.0",
+    "greenery>=4.1.0",
     "jsonschema",
     "jsonref",
 ]
