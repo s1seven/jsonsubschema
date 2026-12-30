@@ -13,9 +13,11 @@ import jsonsubschema._utils as utils
 from jsonsubschema._checkers import (
     typeToConstructor,
     boolToConstructor,
+    JSONschema,
     JSONtop,
     JSONbot,
     negate,
+    restrict_names,
     subtract
 )
 
@@ -43,6 +45,9 @@ def canonicalize_dict(d, outer_key=None):
     # not actually needed, but for testing
     # canonicalization to work properly;
     if d == {} or d == {"not": {}}:
+        return d
+    if isinstance(d, JSONschema):
+        # Already finished
         return d
 
     # Ignore (drop) any other validatoin keyword when there is a $ref
@@ -361,6 +366,8 @@ def simplify_schema_and_embed_checkers(s):
     ''' This function assumes the schema s is already canonicalized. 
         So it must be a dict '''
     #
+    if isinstance(s, JSONschema):
+        return s
     if s == {} or not definitions.Jkeywords.intersection(s.keys()):
         top = JSONtop()
         # top.update(s)
@@ -378,6 +385,9 @@ def simplify_schema_and_embed_checkers(s):
         elif utils.is_list(s["items"]):
             s["items"] = [simplify_schema_and_embed_checkers(
                 i) for i in s["items"]]
+
+    if "contains" in s:
+        s["contains"] = simplify_schema_and_embed_checkers(s["contains"])
 
     if "additionalItems" in s and utils.is_dict(s["additionalItems"]):
         s["additionalItems"] = simplify_schema_and_embed_checkers(
@@ -403,6 +413,9 @@ def simplify_schema_and_embed_checkers(s):
 
     #
     if "type" in s:
+        if s["type"] == "object" and "propertyNames" in s:
+            names = simplify_schema_and_embed_checkers(s.pop("propertyNames"))
+            return typeToConstructor["object"](s).meet(restrict_names(names))
         return typeToConstructor.get(s["type"])(s)
 
     if "not" in s:

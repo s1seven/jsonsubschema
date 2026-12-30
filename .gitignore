@@ -3,11 +3,14 @@ __pycache__
 *.pyc
 *.json
 !conformance/**/*.json
+!typescript/*.json
+node_modules
 *.txt
 .coverage
 htmlcov
 build
 dist
+java/target
 *.egg-info
 *DCO*.pdf
 examples

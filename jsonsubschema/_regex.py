@@ -14,6 +14,7 @@ import functools
 import re
 
 from greenery import parse as greenery_parse
+from greenery.fsm import Fsm, unify_alphabets
 from greenery.rxelems import from_fsm
 
 from jsonsubschema.exceptions import UnsupportedRegex
@@ -77,8 +78,7 @@ def to_json_pattern(regex):
 
 
 def to_automaton(regex):
-    ''' Automata support &, |, difference(), and empty(). They are a lot
-        cheaper to combine than regexes. '''
+    ''' Automata are a lot cheaper to combine than regexes. '''
 
     known = _known_automata.get(regex)
     return _parse(regex) if known is None else known
@@ -94,6 +94,87 @@ def _parse(regex):
         raise UnsupportedRegex(regex) from e
 
 
+def intersect(a, b):
+    return _combine(a, b, lambda i, j: i and j)
+
+
+def union(a, b):
+    return _combine(a, b, lambda i, j: i or j)
+
+
+def difference(a, b):
+    return _combine(a, b, lambda i, j: i and not j)
+
+
+def _combine(a, b, is_final):
+    ''' The minimal automaton for a combination of two. The operators of
+        greenery search lists of states, so they are too slow for automata that
+        count characters. '''
+    a, b = unify_alphabets((a, b))
+    symbols = sorted(a.alphabet)
+    numbers = {(a.initial, b.initial): 0}
+    targets = []
+    pairs = list(numbers)
+    for i, j in pairs:  # which grows
+        row = []
+        for symbol in symbols:
+            pair = a.map[i][symbol], b.map[j][symbol]
+            if pair not in numbers:
+                numbers[pair] = len(pairs)
+                pairs.append(pair)
+            row.append(numbers[pair])
+        targets.append(row)
+    classes = _find_equal_states(
+        targets, [bool(is_final(i in a.finals, j in b.finals))
+                  for i, j in pairs])
+    members = dict(zip(classes, range(len(pairs))))
+    return Fsm(
+        alphabet=a.alphabet, states=set(members), initial=classes[0],
+        finals={k for k, i in members.items() if is_final(
+            pairs[i][0] in a.finals, pairs[i][1] in b.finals)},
+        map={k: {symbol: classes[target]
+                 for symbol, target in zip(symbols, targets[i])}
+             for k, i in members.items()})
+
+
+def _find_equal_states(targets, finals):
+    ''' The number of the equivalence class of each state, by the algorithm of
+        Hopcroft. The targets are those for each symbol. '''
+    count = len(targets[0])
+    sources = [[[] for _ in range(count)] for _ in targets]
+    for state, row in enumerate(targets):
+        for symbol, target in enumerate(row):
+            sources[target][symbol].append(state)
+    blocks = [i for i in ({s for s, f in enumerate(finals) if f},
+                          {s for s, f in enumerate(finals) if not f}) if i]
+    classes = [0] * len(targets)
+    for number, block in enumerate(blocks):
+        for state in block:
+            classes[state] = number
+    waiting = {(i, symbol) for i in range(len(blocks))
+               for symbol in range(count)}
+    while waiting:
+        number, symbol = waiting.pop()
+        # Split the blocks of which only some states lead to this one.
+        leading = {}
+        for target in blocks[number]:
+            for state in sources[target][symbol]:
+                leading.setdefault(classes[state], set()).add(state)
+        for old, some in leading.items():
+            if len(some) == len(blocks[old]):
+                continue
+            blocks[old] -= some
+            new = len(blocks)
+            if len(some) > len(blocks[old]):
+                some, blocks[old] = blocks[old], some
+            # The smaller part is the new one, so it suffices to wait for it.
+            blocks.append(some)
+            for state in some:
+                classes[state] = new
+            waiting.update((new, i) for i in range(count))
+    return classes
+
+
 def from_automaton(automaton):
     regex = str(from_fsm(automaton).reduce())
     _remember(_known_automata, regex, automaton)
@@ -104,23 +185,22 @@ def matches(regex, string):
     if regex is None:
         return True
     if isinstance(regex, OpaqueRegex):
-        try:
-            return re.search(regex.pattern, string) is not None
-        except re.error as e:
-            raise UnsupportedRegex(regex.pattern) from e
+        return search(regex.pattern, string)
     return to_automaton(regex).accepts(string)
 
 
+@functools.lru_cache(maxsize=4096)
 def is_empty(regex):
     return regex is not None and to_automaton(regex).empty()
 
 
+@functools.lru_cache(maxsize=4096)
 def meet(r1, r2):
     if r1 is None or r1 == r2:
         return r2
     if r2 is None:
         return r1
-    return from_automaton(to_automaton(r1) & to_automaton(r2))
+    return from_automaton(intersect(to_automaton(r1), to_automaton(r2)))
 
 
 def join(r1, r2):
@@ -135,6 +215,39 @@ def complement(regex):
     return from_automaton(to_automaton(regex).everythingbut())
 
 
+def with_other_length(shortest, longest, regex=None):
+    ''' All strings with a length outside of the limits, or that match the given
+        regex. longest may be None. '''
+    alternatives = []
+    if shortest > 0:
+        alternatives.append(".{0,%d}" % (shortest - 1))
+    if longest is not None:
+        alternatives.append(".{%d,}" % (longest + 1))
+    if not alternatives:
+        return regex
+    lengths = "|".join(alternatives)
+    # Parsing this would be slow. Each state counts the characters, but the
+    # last one stands for any further number of them.
+    everything = to_automaton(None)
+    last = shortest if longest is None else longest + 1
+    if longest is not None and longest < shortest:
+        automaton = everything
+    else:
+        automaton = Fsm(
+            alphabet=everything.alphabet, states=set(range(last + 1)),
+            initial=0, finals={*range(shortest),
+                               *([] if longest is None else [last])},
+            map={i: dict.fromkeys(everything.alphabet, min(i + 1, last))
+                 for i in range(last + 1)})
+    _remember(_known_automata, lengths, automaton)
+    if regex is None:
+        return lengths
+    joined = regex + "|" + lengths
+    if joined not in _known_automata:
+        _remember(_known_automata, joined, union(to_automaton(regex), automaton))
+    return joined
+
+
 def accepts_only(automaton, strings):
     ''' Whether the automaton accepts none but the given strings. '''
     try:
@@ -143,8 +256,8 @@ def accepts_only(automaton, strings):
         return False
     accepted = sorted(filter(automaton.accepts, set(strings)))
     if accepted:
-        automaton = automaton.difference(
-            to_automaton("|".join(map(literal, accepted))))
+        automaton = difference(
+            automaton, to_automaton("|".join(map(literal, accepted))))
     return automaton.empty()
 
 
@@ -357,3 +470,39 @@ def _has_anchor(alternatives):
 def literals(strings):
     ''' The JSON pattern that matches exactly the given strings. '''
     return "|".join(f"^{re.escape(i)}$" for i in strings)
+
+
+def matches_json_pattern(pattern, string):
+    return pattern is None or search(pattern, string)
+
+
+def search(pattern, string):
+    ''' Whether a JSON Schema pattern matches a string. '''
+    return _compile(pattern).search(string) is not None
+
+
+# What \s and line breaks mean in JavaScript.
+_SPACE = r"\t-\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_LINE_BREAK = r"\n\r\u2028\u2029"
+
+
+@functools.lru_cache(maxsize=1024)
+def _compile(pattern):
+    ''' JSON Schema patterns have the syntax and meaning of JavaScript. '''
+
+    def translate(match):
+        token = match[0]
+        if token.startswith("["):
+            return "[" + re.sub(
+                r"\\s|\\.|\[", lambda m: {r"\s": _SPACE, "[": r"\["}.get(
+                    m[0], m[0]), token[1:], flags=re.DOTALL)
+        return {".": f"[^{_LINE_BREAK}]", "$": r"\Z", r"\s": f"[{_SPACE}]",
+                r"\S": f"[^{_SPACE}]", "(?<": "(?P<"}.get(token, token)
+
+    try:
+        # This way, the other escapes only refer to ASCII characters, too.
+        return re.compile(re.sub(
+            r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|[.$]|\(\?<(?![=!])",
+            translate, pattern, flags=re.DOTALL), re.ASCII)
+    except re.error as e:
+        raise UnsupportedRegex(pattern) from e

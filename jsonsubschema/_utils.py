@@ -14,6 +14,7 @@ import jsonschema
 
 import jsonsubschema.config as config
 import jsonsubschema._constants as definitions
+import jsonsubschema._regex as regex
 from jsonsubschema._numeric import to_fraction
 
 
@@ -79,10 +80,43 @@ def _multiple_of(validator, factor, instance, schema):
             f"{instance!r} is not a multiple of {factor!r}")
 
 
+# The original ones use the regular expressions of Python.
+def _pattern(validator, pattern, instance, schema):
+    if is_str(instance) and not regex.search(pattern, instance):
+        yield jsonschema.ValidationError(f"{instance!r} does not match")
+
+
+def _pattern_properties(validator, patterns, instance, schema):
+    if is_dict(instance):
+        for pattern, value in patterns.items():
+            for k, v in instance.items():
+                if regex.search(pattern, k):
+                    yield from validator.descend(v, value)
+
+
+def _additional_properties(validator, value, instance, schema):
+    if is_dict(instance):
+        for k, v in instance.items():
+            if k in schema.get("properties", {}) or any(
+                    regex.search(i, k)
+                    for i in schema.get("patternProperties", {})):
+                continue
+            if value is False:
+                yield jsonschema.ValidationError(f"{k!r} is not allowed")
+            elif value is not True:
+                yield from validator.descend(v, value)
+
+
 # Integers are a matter of value in our type system, i.e., 1.0 is an integer.
 _EnumValidator = jsonschema.validators.extend(
     jsonschema.Draft4Validator,
-    validators={"multipleOf": _multiple_of},
+    validators={
+        "multipleOf": _multiple_of,
+        "pattern": _pattern,
+        "patternProperties": _pattern_properties,
+        "additionalProperties": _additional_properties,
+        **{k: jsonschema.Draft201909Validator.VALIDATORS[k]
+           for k in ("contains", "propertyNames")}},
     type_checker=jsonschema.Draft4Validator.TYPE_CHECKER.redefine(
         "integer", lambda _, instance: is_int_equiv(instance)))
 
