@@ -1,11 +1,16 @@
 # jsonsubschema for Java
 
 Checks whether every JSON document that complies with one schema also complies with another one. This is a port of the
-Python implementation in this repository, and both have to give the same answers for the [shared test data](../conformance).
+Python implementation in this repository, and both have to give the same answers for the [shared test data](https://github.com/s1seven/jsonsubschema/tree/master/conformance).
+
+It is based on [jsonsubschema](https://github.com/IBM/jsonsubschema) for Python and the paper
+[Finding Data Compatibility Bugs with JSON Subschema Checking](https://doi.org/10.1145/3460319.3464796) by Andrew Habib,
+Avraham Shinnar, Martin Hirzel, and Michael Pradel.
 
 ## Usage
 
-It requires Java 17 or higher, and Maven to build it. The package is not published yet, so install it locally first:
+It requires Java 17 or higher. Until a version has been published on Maven Central, build it with Maven and install it
+locally:
 ```bash
 mvn install
 ```
@@ -43,7 +48,7 @@ for (Reason reason : JsonSubschema.explainSubschema(lhs, rhs)) {
 ```
 
 All methods accept `new Options(true)` as last argument, which treats `format` as an annotation. They can be used by
-several threads at the same time. See the [main README](../README.md) for the meaning of the reasons and the supported
+several threads at the same time. See the [main README](https://github.com/s1seven/jsonsubschema/blob/master/README.md) for the meaning of the reasons and the supported
 schemas.
 
 On the command line:

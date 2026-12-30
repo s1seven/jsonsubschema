@@ -1,0 +1,58 @@
+name: Release npm package
+
+# Only stages the package. A maintainer has to approve it on npmjs.com, see RELEASING.md.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Submit the package to npm instead of only building it
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/release-npm.yml
+      - typescript/package.json
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: typescript
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - run: npm pack
+      - uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: typescript/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      # For trusted publishing, which works without a token
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v6
+        with:
+          # Staging requires npm 11.15
+          node-version: "26"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: npm-package
+      - run: npm stage publish ./*.tgz
