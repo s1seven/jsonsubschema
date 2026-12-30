@@ -1,14 +1,19 @@
 # jsonsubschema for TypeScript
 
 Checks whether every JSON document that complies with one schema also complies with another one. This is a port of the
-Python implementation in this repository, and both have to give the same answers for the [shared test data](../conformance).
+Python implementation in this repository, and both have to give the same answers for the [shared test data](https://github.com/s1seven/jsonsubschema/tree/master/conformance).
+
+It is based on [jsonsubschema](https://github.com/IBM/jsonsubschema) for Python and the paper
+[Finding Data Compatibility Bugs with JSON Subschema Checking](https://doi.org/10.1145/3460319.3464796) by Andrew Habib,
+Avraham Shinnar, Martin Hirzel, and Michael Pradel.
 
 ## Usage
 
-It requires Node.js 20 or higher. The package is not published yet, so build it first:
+It requires Node.js 20 or higher. Once a version has been published, install it with `npm install jsonsubschema`. Or build
+the package from source, and install the resulting file:
 ```bash
 npm ci
-npm run build
+npm pack
 ```
 
 ```ts
@@ -25,11 +30,11 @@ explainSubschema(
 ```
 
 All functions are synchronous and accept `{ ignoreFormat: true }` as last argument, which treats `format` as an annotation.
-See the [main README](../README.md) for the meaning of the reasons and the supported schemas.
+See the [main README](https://github.com/s1seven/jsonsubschema/blob/master/README.md) for the meaning of the reasons and the supported schemas.
 
 On the command line:
 ```bash
-node dist/src/cli.js [--explain] [--ignore-format] lhs.json rhs.json
+npx jsonsubschema [--explain] [--ignore-format] lhs.json rhs.json
 ```
 
 ## Results
